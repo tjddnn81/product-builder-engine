@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>스마트 엔지니어링 계산기</title>
+    
+    <!-- Babel (JSX 변환용) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Tesseract.js (OCR) - 전역 스크립트로 로드 -->
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+    <style>
+        /* 기본 폰트 설정 */
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+        
+        /* 애니메이션 효과 */
+        @keyframes fade-in {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in {
+            animation: fade-in 0.3s ease-out forwards;
+        }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-900">
+    <div id="root"></div>
+
+    <!-- 스크립트 타입을 module로 지정하여 import 구문 사용 -->
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useRef } from 'https://esm.sh/react@18.2.0';
+        import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client';
+        
+        // 아이콘 라이브러리 (ESM 버전)
+        import { 
+            Calculator, Ruler, Menu, X, ChevronRight, Settings, PlusCircle, Trash2, Save, 
+            ShoppingCart, Info, RefreshCw, Camera, Upload, CheckCircle, FileText, Edit3, 
+            HelpCircle, TrendingUp, Calendar, ArrowRight, ListPlus, ScanLine, FileSearch, Loader2,
+            Calculator as CalcIcon 
+        } from 'https://esm.sh/lucide-react@0.294.0';
+
+        // --- Data: Standard Profile Weights (kg/m) ---
+        const CATALOG_DATA = {
+            '2020': {
+                label: '2020 (20x20)',
+                types: {
+                standard: { weight: 0.51, label: '표준' },
+                }
+            },
+            '3030': {
+                label: '3030 (30x30)',
+                types: {
+                light: { weight: 0.85, label: '경량' },
+                standard: { weight: 1.07, label: '중량' },
+                }
+            },
+            '3060': {
+                label: '3060 (30x60)',
+                types: {
+                standard: { weight: 1.85, label: '표준' },
+                }
+            },
+            '4040': {
+                label: '4040 (40x40)',
+                types: {
+                light: { weight: 1.68, label: '경량' },
+                standard: { weight: 1.93, label: '중량' },
+                }
+            },
+            '4080': {
+                label: '4080 (40x80)',
+                types: {
+                light: { weight: 2.95, label: '경량' },
+                standard: { weight: 3.40, label: '중량' },
+                }
+            },
+            '6060': {
+                label: '6060 (60x60)',
+                types: {
+                standard: { weight: 3.50, label: '표준' }
+                }
+            },
+            '8080': {
+                label: '8080 (80x80)',
+                types: {
+                standard: { weight: 6.50, label: '표준' }
+                }
+            }
+        };
+
+        const DATA_SOURCE_MSG = "본 중량 데이터는 산업 표준(General Standard) 추정치입니다. 실제 제조사(대영, 한성, 남선 등)의 금형 상태나 생산 시기에 따라 약 ±3~5%의 오차가 발생할 수 있습니다.";
+
+        // Helper: Get Today's Date YYYY-MM-DD
+        const getTodayDate = () => new Date().toISOString().split('T')[0];
+
+        // Helper: Generate Flat Spec Options for Dropdown
+        const getAllSpecs = () => {
+            const specs = [];
+            Object.entries(CATALOG_DATA).forEach(([seriesKey, seriesData]) => {
+                Object.entries(seriesData.types).forEach(([typeKey, typeData]) => {
+                specs.push({
+                    value: `${seriesKey}|${typeKey}`,
+                    label: `${seriesData.label} ${typeData.label} (${typeData.weight}kg/m)`
+                });
+                });
+            });
+            return specs;
+        };
+        const allSpecs = getAllSpecs();
+
+        // --- Components ---
+
+        // 1. 프로파일 계산기 컴포넌트
+        const ProfileCalculator = () => {
+            const [activeTab, setActiveTab] = useState('single'); // 'single', 'scan'
+            
+            // -- Common State with LocalStorage Persistence --
+            const [brands, setBrands] = useState(() => {
+                const saved = localStorage.getItem('profile_calc_brands_v2');
+                if (saved) {
+                    try {
+                        return JSON.parse(saved);
+                    } catch (e) {
+                        console.error("Failed to parse saved brands", e);
+                    }
+                }
+                // Default Initial State
+                return [
+                { id: 'dy', name: '대영', price: 0, weight: 0, date: getTodayDate() },
+                { id: 'hs', name: '한성', price: 0, weight: 0, date: getTodayDate() },
+                { id: 'ns', name: '남선', price: 0, weight: 0, date: getTodayDate() },
+                ];
+            });
+
+            // -- Custom Weights Persistence State --
+            const [customWeights, setCustomWeights] = useState(() => {
+                const saved = localStorage.getItem('profile_calc_custom_weights');
+                if (saved) {
+                    try { return JSON.parse(saved); } catch (e) {}
+                }
+                return {};
+            });
+
+            const customWeightsRef = useRef(customWeights);
+            const [mainBrandId, setMainBrandId] = useState('dy');
+
+            // -- Single/Compare Tab State --
+            const [selectedSeries, setSelectedSeries] = useState('3030');
+            const [selectedType, setSelectedType] = useState('light');
+            const [length, setLength] = useState(0);
+            const [qty, setQty] = useState(1);
+            const [standardWeight, setStandardWeight] = useState(0); 
+            const [singlePriceMode, setSinglePriceMode] = useState('meter'); 
+            const [showSourceInfo, setShowSourceInfo] = useState(false);
+
+            // -- Manual List State --
+            const [manualItems, setManualItems] = useState([]);
+
+            // -- Reverse Calculator State --
+            const [isReverseCalcOpen, setIsReverseCalcOpen] = useState(false);
+            const [revAmount, setRevAmount] = useState('');
+            const [revLength, setRevLength] = useState('');
+            const [revQty, setRevQty] = useState('');
+
+            // -- Scan Tab State --
+            const [scanStep, setScanStep] = useState('upload'); // 'upload', 'analyzing', 'review'
+            const [scannedImage, setScannedImage] = useState(null);
+            const [scannedItems, setScannedItems] = useState([]);
+            const [extractedText, setExtractedText] = useState(''); 
+            const [isOcrLoading, setIsOcrLoading] = useState(false);
+            const [ocrStatusMsg, setOcrStatusMsg] = useState('');
+            const fileInputRef = useRef(null);
+
+            // --- Effects: Save to LocalStorage ---
+            useEffect(() => {
+                localStorage.setItem('profile_calc_brands_v2', JSON.stringify(brands));
+            }, [brands]);
+
+            useEffect(() => {
+                localStorage.setItem('profile_calc_custom_weights', JSON.stringify(customWeights));
+                customWeightsRef.current = customWeights;
+            }, [customWeights]);
+
+            // --- Effects: Load Tesseract.js ---
+            useEffect(() => {
+                // Tesseract.js is loaded via global script tag, checking window.Tesseract
+                if (activeTab === 'scan' && !window.Tesseract) {
+                    console.warn("Tesseract.js not loaded yet");
+                }
+            }, [activeTab]);
+
+            // --- Effects: Update Weights on Spec Change ---
+            useEffect(() => {
+                let data = CATALOG_DATA[selectedSeries]?.types[selectedType];
+                if (!data) {
+                const firstTypeKey = Object.keys(CATALOG_DATA[selectedSeries].types)[0];
+                data = CATALOG_DATA[selectedSeries].types[firstTypeKey];
+                }
+                
+                if (data) {
+                setStandardWeight(data.weight);
+                setBrands(prev => prev.map(b => {
+                    const key = `${selectedSeries}-${selectedType}-${b.id}`;
+                    const savedWeight = customWeightsRef.current[key];
+                    return { 
+                    ...b, 
+                    weight: savedWeight !== undefined ? savedWeight : data.weight 
+                    };
+                }));
+                }
+            }, [selectedSeries, selectedType]);
+
+            // --- Helpers ---
+            const handleTypeChange = (e) => setSelectedType(e.target.value);
+            const handleSeriesChange = (series) => {
+                setSelectedSeries(series);
+                const firstType = Object.keys(CATALOG_DATA[series].types)[0];
+                setSelectedType(firstType);
+            };
+
+            const updateBrand = (id, field, value) => {
+                const finalValue = (field === 'price' || field === 'weight') ? Number(value) : value;
+
+                if (field === 'weight') {
+                const key = `${selectedSeries}-${selectedType}-${id}`;
+                setCustomWeights(prev => ({ ...prev, [key]: finalValue }));
+                }
+
+                setBrands(prevBrands => prevBrands.map(b => {
+                if (b.id !== id) return b;
+                return { ...b, [field]: finalValue };
+                }));
+            };
+
+            // --- Manual List Logic ---
+            const addManualItem = () => {
+                if (length <= 0 || qty <= 0) return;
+                const newItem = {
+                id: Date.now(),
+                series: selectedSeries,
+                type: selectedType,
+                typeLabel: CATALOG_DATA[selectedSeries]?.types[selectedType]?.label || selectedType,
+                length: Number(length),
+                qty: Number(qty),
+                weightPerM: standardWeight
+                };
+                setManualItems([...manualItems, newItem]);
+            };
+
+            const removeManualItem = (id) => {
+                setManualItems(manualItems.filter(item => item.id !== id));
+            };
+
+            // --- Calculation Logic ---
+            const getCalculationBasis = () => {
+                if (activeTab === 'scan') {
+                    const totalLen = scannedItems.reduce((acc, item) => acc + (item.length / 1000 * item.qty), 0);
+                    // Use custom weight per item if available (scan mode stores specific weight per row)
+                    const totalW = scannedItems.reduce((acc, item) => {
+                        // item.weight가 있으면 사용, 없으면 표준값 사용
+                        const itemW = item.weight || (CATALOG_DATA[item.series]?.types[item.type]?.weight || 0);
+                        return acc + ((item.length / 1000) * item.qty * itemW);
+                    }, 0);
+                    return { totalLengthM: totalLen, totalWeight: totalW, isList: true };
+                } else if (manualItems.length > 0) {
+                const totalLen = manualItems.reduce((acc, item) => acc + (item.length / 1000 * item.qty), 0);
+                const totalW = manualItems.reduce((acc, item) => acc + (item.length / 1000 * item.qty * item.weightPerM), 0);
+                return { totalLengthM: totalLen, totalWeight: totalW, isList: true };
+                } else {
+                const totalLen = (length / 1000) * qty;
+                const totalW = totalLen * standardWeight;
+                return { totalLengthM: totalLen, totalWeight: totalW, isList: false };
+                }
+            };
+
+            const { totalLengthM, totalWeight, isList } = getCalculationBasis();
+
+            const calculateMainPrice = () => {
+                const brand = brands.find(b => b.id === mainBrandId);
+                if (!brand) return 0;
+                
+                let price = 0;
+                if (singlePriceMode === 'meter') {
+                price = totalLengthM * brand.price;
+                } else {
+                // In Scan Mode or List Mode, we rely on the pre-calculated total weight.
+                let weightBase = totalWeight;
+                if (!isList && activeTab !== 'scan') {
+                    weightBase = totalLengthM * brand.weight;
+                }
+                price = weightBase * brand.price;
+                }
+                return Math.floor(price);
+            };
+
+            const getComparison = () => {
+                return brands.filter(b => b.id !== mainBrandId).map(brand => {
+                let price = 0;
+                if (singlePriceMode === 'meter') {
+                    price = totalLengthM * brand.price;
+                } else {
+                    let weightBase = totalWeight;
+                    if (!isList && activeTab !== 'scan') {
+                    weightBase = totalLengthM * brand.weight;
+                    }
+                    price = weightBase * brand.price;
+                }
+                return { ...brand, calculatedTotal: Math.floor(price) };
+                });
+            };
+
+            // --- Reverse Calculator Logic ---
+            const calculateReverse = () => {
+                const amount = Number(revAmount) || 0;
+                const len = Number(revLength) || 0;
+                const q = Number(revQty) || 0;
+                if (amount <= 0 || len <= 0 || q <= 0) return { pricePerM: 0, pricePerKg: 0 };
+                const totalLenM = (len / 1000) * q;
+                const pricePerM = amount / totalLenM;
+                const totalW = totalLenM * standardWeight;
+                const pricePerKg = totalW > 0 ? amount / totalW : 0;
+                return { pricePerM: Math.round(pricePerM), pricePerKg: Math.round(pricePerKg) };
+            };
+
+            const applyReversePrice = (mode) => {
+                const { pricePerM, pricePerKg } = calculateReverse();
+                const priceToApply = mode === 'meter' ? pricePerM : pricePerKg;
+                updateBrand(mainBrandId, 'price', priceToApply);
+                updateBrand(mainBrandId, 'date', getTodayDate()); 
+                setSinglePriceMode(mode);
+                setIsReverseCalcOpen(false);
+            };
+
+            const getBestPriceId = (currentWeight) => {
+                const validBrands = brands.filter(b => b.price > 0);
+                if (validBrands.length === 0) return null;
+                return validBrands.reduce((min, b) => (b.price * currentWeight) < (min.price * currentWeight) ? b : min, validBrands[0]).id;
+            };
+
+            // --- Real OCR & Parsing Logic ---
+            const parseTextToItems = (text) => {
+                const lines = text.split('\n');
+                const items = [];
+                
+                lines.forEach(line => {
+                const seriesMatch = line.match(/(2020|3030|3060|4040|4080|6060|8080)/);
+                if (!seriesMatch) return; 
+                
+                const series = seriesMatch[0];
+                
+                let type = 'standard';
+                if (line.includes('경량') || line.toLowerCase().includes('light')) type = 'light';
+                else if (line.includes('중량') || line.toLowerCase().includes('heavy')) type = 'standard';
+                
+                if (!CATALOG_DATA[series].types[type]) type = 'standard';
+                if (!CATALOG_DATA[series].types[type] && CATALOG_DATA[series].types['light']) type = 'light';
+
+                const weight = CATALOG_DATA[series].types[type]?.weight || 0;
+
+                let brand = '';
+                if (line.includes('대영')) brand = '대영';
+                else if (line.includes('한성')) brand = '한성';
+                else if (line.includes('남선')) brand = '남선';
+
+                let length = 0;
+                const lengthMatch = line.match(/(\d+)\s*(mm|MM)/);
+                if (lengthMatch) {
+                    length = parseInt(lengthMatch[1]);
+                } else {
+                    const numbers = line.match(/\d{3,4}/g);
+                    if (numbers) {
+                    const candidate = numbers.find(n => n !== series && parseInt(n) > 100);
+                    if (candidate) length = parseInt(candidate);
+                    }
+                }
+
+                let qty = 1;
+                const qtyMatch = line.match(/(\d+)\s*(개|ea|EA|Set|set|PCS|pcs)/);
+                if (qtyMatch) {
+                    qty = parseInt(qtyMatch[1]);
+                } else {
+                    const smallNum = line.match(/\b\d{1,2}\b/);
+                    if (smallNum) qty = parseInt(smallNum[0]);
+                }
+
+                items.push({
+                    id: Date.now() + Math.random(),
+                    series,
+                    type,
+                    weight, 
+                    brand,
+                    length,
+                    qty
+                });
+                });
+
+                return items;
+            };
+
+            const performOCR = async (file) => {
+                setScanStep('analyzing');
+                setScannedImage(URL.createObjectURL(file));
+                setIsOcrLoading(true);
+                setOcrStatusMsg('OCR 엔진 초기화 중...');
+
+                if (window.Tesseract) {
+                try {
+                    setOcrStatusMsg('이미지에서 텍스트 추출 중... (다소 시간이 소요됩니다)');
+                    const { data: { text } } = await window.Tesseract.recognize(
+                    file,
+                    'kor+eng', 
+                    { logger: m => {
+                        if (m.status === 'recognizing text') {
+                            setOcrStatusMsg(`텍스트 인식 중... ${Math.floor(m.progress * 100)}%`);
+                        }
+                        } 
+                    }
+                    );
+                    
+                    setExtractedText(text);
+                    const parsedItems = parseTextToItems(text);
+                    setScannedItems(parsedItems);
+                    
+                } catch (err) {
+                    console.error(err);
+                    setExtractedText("OCR 오류 발생. 텍스트를 직접 입력해주세요.");
+                } finally {
+                    setIsOcrLoading(false);
+                    setScanStep('review');
+                }
+                } else {
+                setIsOcrLoading(false);
+                setExtractedText("OCR 엔진 로드 실패. 아래에 텍스트를 직접 붙여넣고 '분석'을 눌러주세요.");
+                setScanStep('review');
+                }
+            };
+
+            const handleManualParse = () => {
+                const parsedItems = parseTextToItems(extractedText);
+                setScannedItems(parsedItems);
+            };
+
+            const handleFileUpload = (e) => { 
+                const file = e.target.files[0]; 
+                if (file) performOCR(file); 
+            };
+            
+            useEffect(() => {
+                const handlePaste = (e) => {
+                if (activeTab === 'scan' && scanStep === 'upload') {
+                    const items = e.clipboardData.items;
+                    for (let i = 0; i < items.length; i++) {
+                    if (items[i].type.indexOf('image') !== -1) {
+                        const file = items[i].getAsFile();
+                        performOCR(file);
+                        break; 
+                    }
+                    }
+                }
+                };
+                window.addEventListener('paste', handlePaste);
+                return () => window.removeEventListener('paste', handlePaste);
+            }, [activeTab, scanStep]);
+
+            const handleScanItemChange = (id, field, value) => {
+                if (field === 'series') {
+                    setScannedItems(items => items.map(item => {
+                        if (item.id === id) {
+                            const firstType = Object.keys(CATALOG_DATA[value].types)[0];
+                            const weight = CATALOG_DATA[value].types[firstType].weight;
+                            return { ...item, series: value, type: firstType, weight };
+                        }
+                        return item;
+                    }));
+                } else if (field === 'type') {
+                    setScannedItems(items => items.map(item => {
+                        if (item.id === id) {
+                            const weight = CATALOG_DATA[item.series].types[value].weight;
+                            return { ...item, type: value, weight };
+                        }
+                        return item;
+                    }));
+                } else {
+                    setScannedItems(items => items.map(item => 
+                        item.id === id ? { ...item, [field]: value } : item
+                    ));
+                }
+            };
+            const deleteScanItem = (id) => setScannedItems(items => items.filter(item => item.id !== id));
+            const addScanItem = () => {
+                const defaultSeries = '3030';
+                const defaultType = 'light';
+                const defaultWeight = CATALOG_DATA[defaultSeries].types[defaultType].weight;
+                setScannedItems([...scannedItems, { id: Date.now(), series: defaultSeries, type: defaultType, weight: defaultWeight, brand: '', length: 0, qty: 0 }]);
+            };
+
+
+            return (
+                <div className="bg-white p-4 md:p-6 rounded-lg shadow-sm border border-slate-200 animate-fade-in max-w-5xl mx-auto min-h-[600px] flex flex-col relative">
+                
+                {/* --- Reverse Calculation Modal (Same) --- */}
+                {isReverseCalcOpen && (
+                    <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/10 backdrop-blur-sm rounded-lg">
+                    <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-fade-in">
+                        <div className="bg-slate-900 p-4 flex justify-between items-center text-white">
+                        <h3 className="font-bold flex items-center gap-2"><CalcIcon className="w-5 h-5" /> 단가 역산기</h3>
+                        <button onClick={() => setIsReverseCalcOpen(false)} className="text-slate-400 hover:text-white"><X className="w-5 h-5"/></button>
+                        </div>
+                        <div className="p-6 space-y-4">
+                        <p className="text-sm text-slate-500 bg-slate-50 p-3 rounded border border-slate-100">예전 명세표(영수증)의 내용을 입력하면, 현재 적용 가능한 <strong>단가</strong>를 자동으로 계산합니다.</p>
+                        <div className="space-y-3">
+                            <div><label className="block text-xs font-semibold text-slate-500 mb-1">총 결제 금액 (원)</label><input type="number" value={revAmount} onChange={(e) => setRevAmount(e.target.value)} placeholder="예: 458000" className="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-blue-500 focus:outline-none font-bold text-slate-700"/></div>
+                            <div className="grid grid-cols-2 gap-4">
+                            <div><label className="block text-xs font-semibold text-slate-500 mb-1">길이 (mm)</label><input type="number" value={revLength} onChange={(e) => setRevLength(e.target.value)} placeholder="예: 1515" className="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-blue-500 focus:outline-none"/></div>
+                            <div><label className="block text-xs font-semibold text-slate-500 mb-1">수량 (EA)</label><input type="number" value={revQty} onChange={(e) => setRevQty(e.target.value)} placeholder="예: 20" className="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-blue-500 focus:outline-none"/></div>
+                            </div>
+                        </div>
+                        <div className="bg-blue-50 p-4 rounded-lg border border-blue-100 mt-4 space-y-3">
+                            <div className="flex justify-between items-center"><span className="text-sm font-medium text-slate-600">계산된 M당 단가</span><div className="flex items-center gap-2"><span className="text-lg font-bold text-blue-700">{calculateReverse().pricePerM.toLocaleString()} 원</span><button onClick={() => applyReversePrice('meter')} className="bg-white border border-blue-200 text-blue-600 text-xs px-2 py-1 rounded hover:bg-blue-600 hover:text-white transition-colors">적용</button></div></div>
+                            <div className="flex justify-between items-center border-t border-blue-200 pt-3"><span className="text-sm font-medium text-slate-600">계산된 Kg당 단가</span><div className="flex items-center gap-2"><span className="text-lg font-bold text-blue-700">{calculateReverse().pricePerKg.toLocaleString()} 원</span><button onClick={() => applyReversePrice('kg')} className="bg-white border border-blue-200 text-blue-600 text-xs px-2 py-1 rounded hover:bg-blue-600 hover:text-white transition-colors">적용</button></div></div>
+                        </div>
+                        </div>
+                    </div>
+                    </div>
+                )}
+
+                {/* --- Main Header UI --- */}
+                <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
+                    <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
+                    <Ruler className="w-6 h-6 text-blue-600" />
+                    프로파일 견적 계산기
+                    </h2>
+                    
+                    {/* Tabs */}
+                    <div className="flex p-1 bg-slate-100 rounded-lg w-full md:w-auto overflow-x-auto">
+                    <button onClick={() => setActiveTab('single')} className={`flex-1 md:flex-none whitespace-nowrap px-4 py-2 text-sm font-medium rounded-md transition-all ${activeTab === 'single' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500'}`}>기본 계산 및 비교</button>
+                    <button onClick={() => setActiveTab('scan')} className={`flex-1 md:flex-none whitespace-nowrap px-4 py-2 text-sm font-medium rounded-md transition-all flex items-center justify-center gap-1 ${activeTab === 'scan' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500'}`}><Camera className="w-4 h-4" /> 발주서 스캔 (AI)</button>
+                    </div>
+                </div>
+
+                {/* --- CONTENT AREA --- */}
+                <div className="flex-1">
+                    {activeTab === 'scan' ? (
+                    // ==================== SCAN MODE ====================
+                    <div className="h-full flex flex-col">
+                        {scanStep === 'upload' && (
+                        <div 
+                            className="flex-1 flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-lg bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer p-10 group"
+                            onClick={() => fileInputRef.current.click()}
+                        >
+                            <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileUpload} />
+                            <div className="w-20 h-20 bg-blue-50 rounded-full flex items-center justify-center mb-4 text-blue-500 group-hover:scale-110 transition-transform">
+                            <Upload className="w-8 h-8" />
+                            </div>
+                            <h3 className="text-xl font-bold text-slate-700">발주서 이미지 업로드</h3>
+                            <p className="text-slate-500 text-sm mt-3 text-center max-w-sm leading-relaxed">
+                            파일을 선택하거나, <strong className="text-blue-600">Ctrl+V</strong>를 눌러<br/>
+                            클립보드 이미지를 바로 붙여넣으세요.
+                            </p>
+                            <div className="mt-6 flex gap-3">
+                            <button className="px-6 py-2 bg-blue-600 text-white rounded-md text-sm font-bold hover:bg-blue-700 shadow-sm transition-colors">
+                                파일 선택하기
+                            </button>
+                            </div>
+                        </div>
+                        )}
+                        
+                        {scanStep === 'analyzing' && (
+                        <div className="flex-1 flex flex-col items-center justify-center bg-white rounded-lg">
+                            <div className="relative w-24 h-24 mb-6">
+                                <div className="absolute inset-0 border-4 border-slate-100 rounded-full"></div>
+                                <div className="absolute inset-0 border-4 border-indigo-500 rounded-full border-t-transparent animate-spin"></div>
+                                {isOcrLoading ? <Loader2 className="absolute inset-0 m-auto text-indigo-500 w-10 h-10 animate-spin" /> : <ScanLine className="absolute inset-0 m-auto text-indigo-500 w-10 h-10 animate-pulse" />}
+                            </div>
+                            <h3 className="text-xl font-bold text-slate-800">AI 문서 분석 중...</h3>
+                            <div className="text-slate-500 text-sm mt-3 text-center space-y-1">
+                                <p className="animate-pulse">{ocrStatusMsg || "텍스트를 추출하고 있습니다..."}</p>
+                                <p className="text-xs text-slate-400">규격, 브랜드, 길이, 수량을 자동으로 분류합니다.</p>
+                            </div>
+                        </div>
+                        )}
+
+                        {(scanStep === 'review' || scanStep === 'result') && (
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-full">
+                            <div className="lg:col-span-7 flex flex-col h-full gap-4">
+                                {/* 1. Extracted Text View (Editable) */}
+                                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-col h-32 flex-shrink-0">
+                                    <div className="flex justify-between items-center mb-2">
+                                    <h4 className="text-xs font-bold text-slate-600 flex items-center gap-2">
+                                        <FileSearch className="w-3 h-3" /> 추출된 텍스트 (직접 수정 가능)
+                                    </h4>
+                                    <button 
+                                        onClick={handleManualParse}
+                                        className="text-[10px] bg-white border border-slate-300 px-2 py-1 rounded hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition-colors flex items-center gap-1"
+                                    >
+                                        <RefreshCw className="w-3 h-3" /> 텍스트로 리스트 재분석
+                                    </button>
+                                    </div>
+                                    <textarea 
+                                    className="flex-1 w-full p-2 border border-slate-200 rounded text-xs text-slate-700 font-mono resize-none focus:ring-1 focus:ring-indigo-500 focus:outline-none"
+                                    value={extractedText}
+                                    onChange={(e) => setExtractedText(e.target.value)}
+                                    placeholder="이미지 인식이 잘 안되었다면, 여기에 내용을 직접 붙여넣거나 수정한 뒤 '재분석' 버튼을 눌러보세요.&#13;&#10;예) 3030 프로파일 1000mm 10개"
+                                    />
+                                </div>
+
+                                {/* 2. Structured List with Simplified Selectors */}
+                                <div className="flex-1 bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col">
+                                    <div className="p-3 bg-indigo-50 border-b border-indigo-100 flex justify-between items-center">
+                                    <h3 className="font-bold text-indigo-900 flex items-center gap-2"><CheckCircle className="w-4 h-4 text-indigo-600" /> AI 자동 정리 리스트</h3>
+                                    <button onClick={addScanItem} className="text-xs flex items-center gap-1 bg-white border border-indigo-200 px-2 py-1 rounded hover:bg-indigo-100 text-indigo-700"><PlusCircle className="w-3 h-3" /> 행 추가</button>
+                                    </div>
+                                    <div className="flex-1 overflow-auto p-0">
+                                    <table className="w-full text-xs text-left">
+                                        <thead className="bg-slate-100 text-slate-600 sticky top-0 font-semibold">
+                                            <tr>
+                                            <th className="px-2 py-2 w-[25%]">규격</th>
+                                            <th className="px-2 py-2 w-[20%]">타입 / 단위중량</th>
+                                            <th className="px-2 py-2 w-[15%]">브랜드</th>
+                                            <th className="px-2 py-2 w-[15%]">길이</th>
+                                            <th className="px-2 py-2 w-[10%]">수량</th>
+                                            <th className="px-2 py-2 w-[10%] text-right">중량</th>
+                                            <th className="px-2 py-2 w-[5%]"></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {scannedItems.length === 0 ? (
+                                            <tr>
+                                                <td colSpan="7" className="p-8 text-center text-slate-400">
+                                                분석된 항목이 없습니다.<br/>위 텍스트 창에 내용을 입력하고 재분석해보세요.
+                                                </td>
+                                            </tr>
+                                            ) : scannedItems.map((item) => {
+                                            const w = ((item.length/1000) * item.qty * (item.weight || 0));
+                                            
+                                            return (
+                                                <tr key={item.id} className="hover:bg-slate-50">
+                                                <td className="px-2 py-2">
+                                                    <select 
+                                                        value={item.series} 
+                                                        onChange={(e) => handleScanItemChange(item.id, 'series', e.target.value)} 
+                                                        className="w-full p-1 border border-slate-300 rounded text-xs bg-white text-slate-700 focus:ring-1 focus:ring-indigo-500 font-medium"
+                                                    >
+                                                        {Object.keys(CATALOG_DATA).map(k => <option key={k} value={k}>{k}</option>)}
+                                                    </select>
+                                                </td>
+                                                <td className="px-2 py-2">
+                                                    <div className="flex flex-col gap-1">
+                                                        <select 
+                                                        value={item.type} 
+                                                        onChange={(e) => handleScanItemChange(item.id, 'type', e.target.value)} 
+                                                        className="w-full p-1 border border-slate-300 rounded text-xs bg-white text-slate-600 focus:ring-1 focus:ring-indigo-500"
+                                                        >
+                                                        {CATALOG_DATA[item.series] && Object.entries(CATALOG_DATA[item.series].types).map(([key, info]) => (
+                                                            <option key={key} value={key}>{info.label}</option>
+                                                        ))}
+                                                        </select>
+                                                        <div className="flex items-center gap-1">
+                                                        <input
+                                                            type="number"
+                                                            value={item.weight || ''}
+                                                            onChange={(e) => handleScanItemChange(item.id, 'weight', Number(e.target.value))}
+                                                            className="w-full p-1 border border-slate-200 rounded text-[10px] text-right bg-slate-50"
+                                                            step="0.01"
+                                                        />
+                                                        <span className="text-[9px] text-slate-400 whitespace-nowrap">kg/m</span>
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td className="px-2 py-2">
+                                                    <input 
+                                                        type="text" 
+                                                        value={item.brand || ''} 
+                                                        onChange={(e) => handleScanItemChange(item.id, 'brand', e.target.value)}
+                                                        placeholder="-"
+                                                        className="w-full p-1 border border-slate-200 rounded text-center"
+                                                    />
+                                                </td>
+                                                <td className="px-2 py-2"><input type="number" value={item.length} onChange={(e) => handleScanItemChange(item.id, 'length', Number(e.target.value))} className="w-full p-1 border border-slate-200 rounded text-right" /></td>
+                                                <td className="px-2 py-2"><input type="number" value={item.qty} onChange={(e) => handleScanItemChange(item.id, 'qty', Number(e.target.value))} className="w-full p-1 border border-slate-200 rounded text-right" /></td>
+                                                <td className="px-2 py-2 text-right text-slate-500 font-medium">{w.toFixed(2)}</td>
+                                                <td className="px-2 py-2 text-center"><button onClick={() => deleteScanItem(item.id)} className="text-slate-300 hover:text-red-500"><Trash2 className="w-3 h-3" /></button></td>
+                                                </tr>
+                                            );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                    </div>
+                                    <div className="p-3 border-t border-slate-200 bg-slate-50 text-sm">
+                                    <div className="flex justify-between items-center mb-1">
+                                        <span className="font-medium text-slate-600">총 예상 길이</span>
+                                        <span className="font-bold text-slate-700">{totalLengthM.toFixed(2)} m</span>
+                                    </div>
+                                    <div className="flex justify-between items-center">
+                                        <span className="font-medium text-slate-600">총 예상 중량</span>
+                                        <span className="font-bold text-indigo-600">{totalWeight.toFixed(2)} kg</span>
+                                    </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Right Side: Simple Brand Input */}
+                            <div className="lg:col-span-5 flex flex-col">
+                                <div className="bg-white border border-slate-200 rounded-lg overflow-hidden h-full flex flex-col">
+                                <div className="p-4 bg-indigo-50 border-b border-indigo-100 flex justify-between items-center">
+                                    <h3 className="font-bold text-indigo-900 flex items-center gap-2"><ShoppingCart className="w-4 h-4" /> 3사 견적 비교</h3>
+                                    <span className="text-[10px] bg-white text-indigo-600 px-2 py-1 rounded border border-indigo-200">{totalWeight.toFixed(1)}kg 기준</span>
+                                </div>
+                                <div className="flex-1 overflow-auto p-4 space-y-4">
+                                    {brands.map((brand) => {
+                                        const total = Math.floor(brand.price * totalWeight);
+                                        const isBest = getBestPriceId(totalWeight) === brand.id;
+                                        // Calculate estimated M price: Total Price / Total Length
+                                        const avgPricePerM = totalLengthM > 0 ? Math.floor(total / totalLengthM) : 0;
+
+                                        return (
+                                        <div key={brand.id} className={`p-4 rounded-lg border-2 transition-all ${isBest ? 'border-indigo-500 bg-indigo-50 shadow-md' : 'border-slate-100 bg-white'}`}>
+                                            <div className="flex justify-between items-start mb-2">
+                                                <div>
+                                                <span className="font-bold text-slate-700 block">{brand.name}</span>
+                                                <div className="flex items-center gap-1 mt-1">
+                                                    <Calendar className="w-3 h-3 text-slate-400" />
+                                                    <input type="date" value={brand.date || getTodayDate()} onChange={(e) => updateBrand(brand.id, 'date', e.target.value)} className="text-[10px] text-slate-500 bg-transparent border-none p-0 w-24 focus:ring-0"/>
+                                                </div>
+                                                </div>
+                                                <div className="flex flex-col items-end gap-1">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-xs text-slate-400">kg당</span>
+                                                    <input type="number" value={brand.price || ''} onChange={(e) => updateBrand(brand.id, 'price', e.target.value)} className="w-20 p-1 text-right text-sm border border-slate-300 rounded focus:border-indigo-500 focus:outline-none" placeholder="0" />
+                                                    <span className="text-xs text-slate-400">원</span>
+                                                </div>
+                                                {/* Display Average Price per M */}
+                                                {totalLengthM > 0 && brand.price > 0 && (
+                                                    <div className="text-[10px] text-slate-400">
+                                                        (m당 환산: <span className="font-medium text-slate-600">{avgPricePerM.toLocaleString()}</span> 원)
+                                                    </div>
+                                                )}
+                                                </div>
+                                            </div>
+                                            <div className="flex justify-between items-end border-t border-dashed border-slate-300 pt-2 mt-2">
+                                                <span className="text-xs text-slate-500">예상 총액</span>
+                                                <span className={`text-lg font-bold ${isBest ? 'text-indigo-700' : 'text-slate-700'}`}>{brand.price > 0 ? total.toLocaleString() : 0} 원</span>
+                                            </div>
+                                        </div>
+                                        );
+                                    })}
+                                </div>
+                                <div className="p-4 bg-slate-50 border-t border-slate-200"><button onClick={() => { setScanStep('upload'); setScannedItems([]); setScannedImage(null); setExtractedText(''); }} className="w-full py-2 text-sm text-slate-500 hover:text-slate-800 flex items-center justify-center gap-2"><RefreshCw className="w-4 h-4" /> 새로운 스캔</button></div>
+                                </div>
+                            </div>
+                        </div>
+                        )}
+                    </div>
+                    ) : (
+                    // ==================== SINGLE CALCULATION MODE ====================
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-full">
+                        {/* 좌측: 사양 선택 및 브랜드별 중량 설정 */}
+                        <div className="lg:col-span-5 space-y-6 flex flex-col h-full overflow-hidden">
+                        <div className="bg-slate-50 p-5 rounded-lg border border-slate-200 flex-shrink-0">
+                            <div className="flex justify-between items-start mb-4">
+                            <h3 className="font-semibold text-slate-700 flex items-center gap-2"><Settings className="w-4 h-4" /> 사양 입력</h3>
+                            <button onClick={() => setShowSourceInfo(!showSourceInfo)} className="text-xs text-blue-500 flex items-center gap-1 hover:underline"><HelpCircle className="w-3 h-3" /> 데이터 출처</button>
+                            </div>
+                            {showSourceInfo && (<div className="mb-4 p-3 bg-blue-50 border border-blue-100 rounded-md text-xs text-blue-800 leading-relaxed animate-fade-in"><p>{DATA_SOURCE_MSG}</p></div>)}
+                            <div className="space-y-4">
+                            <div>
+                                <label className="block text-sm font-medium text-slate-600 mb-1">규격 (Series)</label>
+                                <div className="grid grid-cols-3 gap-2">{Object.keys(CATALOG_DATA).map((series) => (<button key={series} onClick={() => handleSeriesChange(series)} className={`py-2 text-xs md:text-sm border rounded-md transition-colors ${selectedSeries === series ? 'bg-blue-50 border-blue-500 text-blue-700 font-medium' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>{CATALOG_DATA[series].label.split(' ')[0]}</button>))}</div>
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-slate-600 mb-1">타입 (Type)</label>
+                                <select value={selectedType} onChange={handleTypeChange} className="w-full p-2 border border-slate-300 rounded bg-white">{CATALOG_DATA[selectedSeries] && Object.entries(CATALOG_DATA[selectedSeries].types).map(([key, info]) => (<option key={key} value={key}>{info.label}</option>))}</select>
+                            </div>
+                            <div className="flex gap-4">
+                                <div className="flex-1"><label className="block text-sm font-medium text-slate-600 mb-1">길이 (mm)</label><input type="number" value={length || ''} onChange={(e) => setLength(Number(e.target.value))} className="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-blue-500 focus:outline-none" placeholder="1000" /></div>
+                                <div className="w-24"><label className="block text-sm font-medium text-slate-600 mb-1">수량</label><input type="number" value={qty || ''} onChange={(e) => setQty(Number(e.target.value))} className="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-blue-500 focus:outline-none" placeholder="1" /></div>
+                            </div>
+                            <button onClick={addManualItem} disabled={!length || !qty} className="w-full py-2 bg-slate-800 text-white rounded-md text-sm font-medium hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"><ListPlus className="w-4 h-4" /> 리스트에 추가 (내역 합산)</button>
+                            </div>
+                        </div>
+
+                        <div className="bg-white p-4 rounded-lg border border-slate-200 flex-shrink-0">
+                            <h3 className="font-semibold text-slate-700 mb-2 text-xs flex items-center gap-2"><Edit3 className="w-3 h-3" /> 브랜드별 단위중량 설정 (kg/m)</h3>
+                            <div className="space-y-2">{brands.map(brand => (<div key={brand.id} className="flex items-center justify-between text-xs"><span className="text-slate-600 w-24">{brand.name}</span><div className="flex-1 flex items-center gap-2"><input type="number" value={brand.weight || ''} onChange={(e) => updateBrand(brand.id, 'weight', e.target.value)} step="0.01" className="flex-1 p-1 border border-slate-200 rounded text-right focus:ring-1 focus:ring-blue-500 focus:outline-none"/><span className="text-slate-400 w-8">kg/m</span></div></div>))}</div>
+                        </div>
+
+                        <div className="bg-white border border-slate-200 rounded-lg flex-1 overflow-hidden flex flex-col">
+                            <div className="p-3 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+                                <h4 className="text-sm font-bold text-slate-700 flex items-center gap-2"><ShoppingCart className="w-4 h-4" /> 입력된 자재 목록</h4>
+                                {manualItems.length > 0 && (<span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-bold">{manualItems.length}건</span>)}
+                            </div>
+                            <div className="flex-1 overflow-y-auto p-0">
+                                {manualItems.length === 0 ? (
+                                <div className="h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center"><ListPlus className="w-8 h-8 mb-2 opacity-20" /><p className="text-xs">위에서 사양 입력 후 '추가'를 누르면<br/>여러 세트를 모아서 계산할 수 있습니다.</p></div>
+                                ) : (
+                                <table className="w-full text-xs text-left">
+                                    <thead className="bg-slate-50 text-slate-500 sticky top-0"><tr><th className="px-2 py-2">규격</th><th className="px-2 py-2">길이</th><th className="px-2 py-2">수량</th><th className="px-2 py-2 w-8"></th></tr></thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                    {manualItems.map(item => (
+                                        <tr key={item.id} className="hover:bg-slate-50">
+                                        <td className="px-2 py-2"><div className="font-medium text-slate-700">{item.series}</div><div className="text-[10px] text-slate-400">{item.typeLabel}</div></td>
+                                        <td className="px-2 py-2">{item.length.toLocaleString()}</td><td className="px-2 py-2">{item.qty}</td>
+                                        <td className="px-2 py-2 text-center"><button onClick={() => removeManualItem(item.id)} className="text-slate-300 hover:text-red-500"><Trash2 className="w-3 h-3" /></button></td>
+                                        </tr>
+                                    ))}
+                                    </tbody>
+                                </table>
+                                )}
+                            </div>
+                            {manualItems.length > 0 && (<div className="p-3 border-t border-slate-200 bg-slate-50 text-xs"><div className="flex justify-between items-center mb-1"><span className="font-semibold text-slate-600">리스트 총 길이</span><span className="font-bold text-slate-700 text-sm">{totalLengthM.toFixed(2)} m</span></div><div className="flex justify-between items-center"><span className="font-semibold text-slate-600">리스트 총 중량</span><span className="font-bold text-blue-600 text-sm">{totalWeight.toFixed(2)} kg</span></div></div>)}
+                        </div>
+                        </div>
+
+                        {/* 우측: 메인 계산 및 비교 */}
+                        <div className="lg:col-span-7 flex flex-col h-full">
+                        <div className="bg-white border border-slate-200 rounded-lg p-5 flex-1 mb-4">
+                            <h3 className="font-semibold text-slate-700 mb-4 flex items-center gap-2">{isList ? "전체 리스트 견적 산출" : "단일 건 견적 산출"}{isList && <span className="text-xs bg-blue-100 text-blue-600 px-2 py-0.5 rounded-full">리스트 합산 모드</span>}</h3>
+                            <div className="mb-6 bg-slate-50 p-4 rounded-lg border border-slate-100">
+                                <div className="flex justify-between items-end mb-1">
+                                <div className="flex items-center gap-2"><label className="text-sm font-bold text-slate-700">기준 브랜드:</label><select value={mainBrandId} onChange={(e) => setMainBrandId(e.target.value)} className="p-1 border border-slate-300 rounded text-sm bg-white font-medium">{brands.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+                                <div className="flex items-center gap-1 bg-white px-2 py-1 rounded border border-slate-200"><span className="text-[10px] text-slate-400">기준일:</span><input type="date" value={brands.find(b => b.id === mainBrandId)?.date || getTodayDate()} onChange={(e) => updateBrand(mainBrandId, 'date', e.target.value)} className="text-xs text-slate-600 bg-transparent border-none p-0 w-24 focus:ring-0 text-right"/></div>
+                                </div>
+                                <div className="flex gap-2 mb-2"><button onClick={() => setSinglePriceMode('meter')} className={`text-xs py-1 px-3 rounded-full border ${singlePriceMode === 'meter' ? 'bg-slate-800 text-white border-slate-800' : 'text-slate-500 border-slate-200 bg-white'}`}>M당 단가</button><button onClick={() => setSinglePriceMode('kg')} className={`text-xs py-1 px-3 rounded-full border ${singlePriceMode === 'kg' ? 'bg-slate-800 text-white border-slate-800' : 'text-slate-500 border-slate-200 bg-white'}`}>Kg당 단가</button></div>
+                                <div className="relative flex items-center gap-2">
+                                <div className="relative flex-1"><input type="number" value={brands.find(b => b.id === mainBrandId)?.price || ''} onChange={(e) => updateBrand(mainBrandId, 'price', e.target.value)} className="w-full p-3 pl-24 text-lg border border-slate-300 rounded focus:ring-2 focus:ring-blue-500 focus:outline-none" placeholder="0"/><span className="absolute left-3 top-3.5 text-slate-500 text-sm font-medium">단가 입력:</span><span className="absolute right-3 top-3.5 text-slate-500 text-sm">원</span></div>
+                                <button onClick={() => setIsReverseCalcOpen(true)} className="bg-white p-3 border border-slate-300 rounded hover:bg-slate-100 transition-colors group relative" title="단가 역산기"><CalcIcon className="w-6 h-6 text-slate-600 group-hover:text-blue-600" /><span className="absolute -top-1 -right-1 flex h-3 w-3"><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span><span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500"></span></span></button>
+                                </div>
+                                {isList && singlePriceMode === 'meter' && (<p className="text-[10px] text-orange-500 mt-1 ml-1 font-bold">* 주의: 여러 규격이 섞여있을 경우, 'Kg당 단가'로 계산하는 것이 정확합니다.</p>)}
+                            </div>
+                            <div className="bg-blue-600 rounded-lg p-6 text-center text-white shadow-md mb-6"><span className="text-blue-100 text-sm font-medium mb-1 block">{brands.find(b => b.id === mainBrandId)?.name} 예상 견적</span><span className="text-4xl font-bold">{calculateMainPrice().toLocaleString()}<span className="text-xl font-normal text-blue-200 ml-1">원</span></span><div className="mt-2 text-xs text-blue-200 border-t border-blue-500 pt-2 inline-block px-4">총 중량: {totalWeight.toFixed(2)}kg (VAT 별도)</div></div>
+                            <div>
+                                <h4 className="text-sm font-bold text-slate-600 mb-2 flex items-center gap-1"><TrendingUp className="w-4 h-4" /> 타 브랜드 비교 (전체 물량)</h4>
+                                <div className="space-y-2">
+                                {getComparison().map(compBrand => (
+                                    <div key={compBrand.id} className="flex justify-between items-center p-3 bg-slate-50 border border-slate-200 rounded-md">
+                                    <div className="flex flex-col"><span className="font-medium text-slate-700 text-sm">{compBrand.name}</span><div className="flex items-center gap-1 mt-1"><Calendar className="w-3 h-3 text-slate-400" /><input type="date" value={compBrand.date || getTodayDate()} onChange={(e) => updateBrand(compBrand.id, 'date', e.target.value)} className="text-[10px] text-slate-500 bg-transparent border-none p-0 w-20 focus:ring-0"/></div><div className="text-xs text-slate-400 flex items-center gap-1 mt-1">{singlePriceMode === 'kg' ? 'kg당' : 'm당'} <input type="number" value={compBrand.price || ''} onChange={(e) => updateBrand(compBrand.id, 'price', e.target.value)} className="w-16 p-0.5 border border-slate-300 rounded text-right mx-1 bg-white" placeholder="0"/>원</div></div>
+                                    <div className="text-right">{compBrand.price > 0 ? (<><div className="font-bold text-slate-700">{compBrand.calculatedTotal.toLocaleString()} 원</div><div className={`text-[10px] ${compBrand.calculatedTotal < calculateMainPrice() ? 'text-blue-600 font-bold' : 'text-red-500'}`}>{compBrand.calculatedTotal < calculateMainPrice() ? `▼ ${(calculateMainPrice() - compBrand.calculatedTotal).toLocaleString()}원 더 저렴` : `▲ ${(compBrand.calculatedTotal - calculateMainPrice()).toLocaleString()}원 더 비쌈`}</div></>) : (<span className="text-xs text-slate-400">단가 미입력</span>)}</div>
+                                    </div>
+                                ))}
+                                </div>
+                            </div>
+                        </div>
+                        </div>
+                    </div>
+                    )}
+                </div>
+                </div>
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<ProfileCalculator />);
+    </script>
+</body>
+</html>
